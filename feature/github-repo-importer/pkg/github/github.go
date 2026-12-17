@@ -1084,6 +1084,20 @@ func CategorizeTeams(client *github.Client, owner, repo string, dumpManager *fil
 		}
 
 		for _, team := range teams {
+			// The repository "teams" endpoint also returns teams whose access is
+			// implicit via an organization role — most notably the Security-manager
+			// role's "security-managers" team, which GitHub grants read on every
+			// repo. Such teams have no explicit team->repo grant to manage, and
+			// importing them breaks the Terraform plan. Keep only teams that hold a
+			// direct grant on this repository.
+			explicit, err := hasExplicitTeamGrant(client, owner, team.GetSlug(), repo)
+			if err != nil {
+				return nil, err
+			}
+			if !explicit {
+				continue
+			}
+
 			permission := team.GetPermission()
 			switch permission {
 			case PermissionPull:
@@ -1115,6 +1129,23 @@ func CategorizeTeams(client *github.Client, owner, repo string, dumpManager *fil
 		Maintain: maintainTeams,
 		Admin:    adminTeams,
 	}, nil
+}
+
+// hasExplicitTeamGrant reports whether the team identified by slug has a direct
+// team->repo grant on org/repo, as opposed to access inherited from an
+// organization role (e.g. the Security-manager role's "security-managers" team,
+// which GitHub reports on every repository). GitHub's "check team permissions
+// for a repository" endpoint returns 404 when the access is only implicit, which
+// we treat as "not a managed grant" so it is excluded from the generated config.
+func hasExplicitTeamGrant(client *github.Client, org, slug, repo string) (bool, error) {
+	_, resp, err := client.Teams.IsTeamRepoBySlug(context.Background(), org, slug, org, repo)
+	if err != nil {
+		if resp != nil && resp.StatusCode == http.StatusNotFound {
+			return false, nil
+		}
+		return false, fmt.Errorf("failed to check team %q permissions on %s/%s: %w", slug, org, repo, err)
+	}
+	return true, nil
 }
 
 func WriteRepositoryToYaml(repository *Repository) error {
